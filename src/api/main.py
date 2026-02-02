@@ -8,21 +8,22 @@ This module provides REST API and SSE endpoints for:
 """
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from typing import AsyncGenerator
 
+from dotenv import load_dotenv
+
+# Load env so API has GOOGLE_API_KEY etc. when run via uvicorn
+load_dotenv(".env")
+load_dotenv(".env.example")
+
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
 from sse_starlette.sse import EventSourceResponse
 
-from src.api.schemas import (
-    HealthResponse,
-    ProcessingStatus,
-    TranscriptResponse,
-    InsightResponse,
-)
+from src.api.schemas import HealthResponse, ProcessingStatus
 
 # Create FastAPI app
 app = FastAPI(
@@ -58,8 +59,9 @@ async def upload_audio(file: UploadFile = File(...)):
     Upload an audio file for processing.
     
     Returns a job_id that can be used to stream results.
+    Supported: WAV, MP3, M4A, FLAC.
     """
-    # Validate file type
+    # Validate file type (WAV, MP3, M4A, FLAC)
     allowed_types = ["audio/wav", "audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/flac"]
     if file.content_type not in allowed_types:
         raise HTTPException(
@@ -94,107 +96,96 @@ async def upload_audio(file: UploadFile = File(...)):
 async def stream_results(job_id: str):
     """
     Stream transcription and insights via Server-Sent Events (SSE).
-    
+
     Subscribe to this endpoint to receive real-time updates as the audio is processed.
-    
+
     Event types:
+    - status: Job status update
     - transcript: New transcript chunk
-    - insight: New insight detected
+    - insight: New insight(s) detected
     - summary: Rolling summary update
     - complete: Processing finished
     - error: Processing error
     """
     if job_id not in processing_jobs:
         raise HTTPException(status_code=404, detail="Job not found")
-    
+
+    job = processing_jobs[job_id]
+    file_path = Path(job.file_path) if job.file_path else None
+    if not file_path or not file_path.exists():
+        async def err_gen():
+            yield {
+                "event": "error",
+                "data": json.dumps({"error": "Uploaded file not found"}),
+            }
+        return EventSourceResponse(err_gen())
+
+    chunk_duration = float(os.getenv("CHUNK_DURATION_SECONDS", "5"))
+
     async def event_generator() -> AsyncGenerator[dict, None]:
-        """Generate SSE events for the job."""
-        job = processing_jobs[job_id]
-        
-        # TODO: Implement actual processing pipeline
-        # This is a placeholder that demonstrates the SSE format
-        
-        # Update status to processing
+        from src.transcription.transcriber import StreamingTranscriber
+        from src.insights.detector import InsightDetector
+
         job.status = "processing"
         yield {
             "event": "status",
-            "data": '{"status": "processing", "message": "Starting transcription..."}'
+            "data": json.dumps({"status": "processing", "message": "Starting transcription..."}),
         }
-        
-        # TODO: Replace with actual transcription + insight pipeline
-        # 
-        # from src.transcription.transcriber import StreamingTranscriber
-        # from src.insights.detector import InsightDetector
-        # 
-        # transcriber = StreamingTranscriber()
-        # detector = InsightDetector()
-        # 
-        # async for chunk in transcriber.process_audio(job.file_path):
-        #     # Send transcript
-        #     yield {
-        #         "event": "transcript",
-        #         "data": json.dumps({
-        #             "text": chunk.text,
-        #             "start_time": chunk.start_time,
-        #             "end_time": chunk.end_time,
-        #         })
-        #     }
-        #     
-        #     # Get and send insights
-        #     result = await detector.analyze(chunk)
-        #     if result.insights:
-        #         yield {
-        #             "event": "insight",
-        #             "data": json.dumps({
-        #                 "insights": [asdict(i) for i in result.insights],
-        #                 "summary": result.rolling_summary,
-        #             })
-        #         }
-        
-        # Placeholder: Simulate processing with sample events
-        import json
-        
-        sample_chunks = [
-            {"text": "Good morning everyone, welcome to the Q3 earnings call.", "start": 0, "end": 5},
-            {"text": "Our revenue this quarter grew by 15 percent year over year.", "start": 5, "end": 10},
-            {"text": "We are seeing strong demand across all segments.", "start": 10, "end": 15},
-        ]
-        
-        for i, chunk in enumerate(sample_chunks):
-            await asyncio.sleep(1)  # Simulate processing time
-            
-            yield {
-                "event": "transcript",
-                "data": json.dumps({
-                    "text": chunk["text"],
-                    "start_time": chunk["start"],
-                    "end_time": chunk["end"],
-                })
-            }
-            
-            # Simulate insight detection
-            if "revenue" in chunk["text"].lower() or "percent" in chunk["text"].lower():
+
+        transcriber = StreamingTranscriber(model_name=os.getenv("WHISPER_MODEL", "base"))
+        detector = InsightDetector()
+        chunk_count = 0
+
+        try:
+            async for chunk in transcriber.process_audio(file_path, chunk_duration):
+                chunk_count += 1
                 yield {
-                    "event": "insight",
+                    "event": "transcript",
                     "data": json.dumps({
-                        "type": "revenue",
-                        "text": "Revenue growth of 15% YoY mentioned",
-                        "sentiment": "positive",
-                    })
+                        "text": chunk.text,
+                        "start_time": chunk.start_time,
+                        "end_time": chunk.end_time,
+                    }),
                 }
-            
-            job.progress = (i + 1) / len(sample_chunks) * 100
-        
-        # Send completion
-        job.status = "completed"
-        yield {
-            "event": "complete",
-            "data": json.dumps({
-                "status": "completed",
-                "summary": "Q3 earnings call: 15% YoY revenue growth with strong demand across segments.",
-            })
-        }
-    
+
+                result = await detector.analyze(chunk)
+                if result.insights:
+                    for insight in result.insights:
+                        yield {
+                            "event": "insight",
+                            "data": json.dumps({
+                                "type": insight.type.value,
+                                "text": insight.text,
+                                "sentiment": insight.sentiment.value,
+                            }),
+                        }
+                if result.rolling_summary:
+                    yield {
+                        "event": "summary",
+                        "data": json.dumps({"summary": result.rolling_summary}),
+                    }
+
+                job.progress = min(99.0, chunk_count * 10.0)  # approximate
+
+            summary = detector.get_final_summary()
+            job.status = "completed"
+            job.progress = 100.0
+            yield {
+                "event": "complete",
+                "data": json.dumps({
+                    "status": "completed",
+                    "final_summary": summary,
+                    "total_insights": len(detector.get_key_insights()),
+                }),
+            }
+        except Exception as e:
+            job.status = "failed"
+            job.error = str(e)
+            yield {
+                "event": "error",
+                "data": json.dumps({"error": str(e)}),
+            }
+
     return EventSourceResponse(event_generator())
 
 

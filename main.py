@@ -14,8 +14,9 @@ import typer
 from dotenv import load_dotenv
 from rich.console import Console
 
-# Load environment variables
-load_dotenv()
+# Load environment variables (.env takes precedence; .env.example as fallback)
+load_dotenv(".env")
+load_dotenv(".env.example")
 
 # CLI app
 cli = typer.Typer(
@@ -69,52 +70,53 @@ def process(
     if not audio.exists():
         console.print(f"[bold red]Error:[/bold red] Audio file not found: {audio}")
         raise typer.Exit(1)
-    
-    console.print("[bold blue]=" * 60 + "[/bold blue]")
-    console.print("[bold]Real-Time Concall Transcription & Insight Streaming[/bold]")
-    console.print("[bold blue]=" * 60 + "[/bold blue]")
-    console.print(f"[dim]Audio file:[/dim] {audio}")
-    console.print(f"[dim]Chunk duration:[/dim] {chunk_duration}s")
-    console.print(f"[dim]Output method:[/dim] {output}")
-    console.print("[bold blue]=" * 60 + "[/bold blue]\n")
-    
-    # Run the async processing
+
+    try:
+        from rich.panel import Panel
+        from rich.table import Table
+        from rich.rule import Rule
+    except Exception:
+        Panel = Table = Rule = None
+
+    if Panel and Table:
+        table = Table(show_header=False, box=None, padding=(0, 1))
+        table.add_column(style="dim", width=18)
+        table.add_column(style="white")
+        table.add_row("Audio file", str(audio))
+        table.add_row("Chunk duration", f"{chunk_duration}s")
+        table.add_row("Output", output)
+        console.print()
+        console.print(Rule(title="Concall Transcription & Insight Streaming", style="blue"))
+        console.print(Panel(table, title="[bold]Config[/bold]", border_style="blue", padding=(0, 1)))
+        console.print()
+    else:
+        console.print("[bold blue]" + "=" * 60 + "[/bold blue]")
+        console.print("[bold]Real-Time Concall Transcription & Insight Streaming[/bold]")
+        console.print(f"[dim]Audio:[/dim] {audio}  [dim]Chunk:[/dim] {chunk_duration}s  [dim]Output:[/dim] {output}")
+        console.print("[bold blue]" + "=" * 60 + "[/bold blue]\n")
+
     asyncio.run(_process_audio(audio, chunk_duration, output))
 
 
 async def _process_audio(audio_path: Path, chunk_duration: float, output: str):
-    """Process audio file asynchronously."""
-    # TODO: Implement your solution here
-    # 
-    # Suggested flow:
-    # 1. Initialize the transcription pipeline
-    # 2. Initialize the insight detector
-    # 3. Process audio in chunks
-    # 4. For each chunk:
-    #    a. Transcribe the audio chunk
-    #    b. Detect insights from the transcript
-    #    c. Output the results
-    
-    console.print("[yellow]⚠️  TODO: Implement your solution![/yellow]")
-    console.print("[dim]See the module files in src/ for implementation guidelines.[/dim]\n")
-    
-    # Example skeleton (uncomment and modify as needed):
-    # 
-    # from src.transcription.transcriber import StreamingTranscriber
-    # from src.insights.detector import InsightDetector
-    # from src.streaming.streamer import ConsoleStreamer
-    # 
-    # transcriber = StreamingTranscriber()
-    # detector = InsightDetector()
-    # streamer = ConsoleStreamer()
-    # 
-    # async for chunk in transcriber.process_audio(audio_path, chunk_duration):
-    #     insights = await detector.analyze(chunk)
-    #     await streamer.stream(chunk, insights)
-    # 
-    # # Final summary
-    # summary = detector.get_final_summary()
-    # await streamer.stream_summary(summary)
+    """Process audio file asynchronously: transcribe in chunks, detect insights, stream output."""
+    from src.transcription.transcriber import StreamingTranscriber
+    from src.insights.detector import InsightDetector
+    from src.streaming.streamer import ConsoleStreamer
+
+    transcriber = StreamingTranscriber()
+    detector = InsightDetector()
+    streamer = ConsoleStreamer()
+
+    async for chunk in transcriber.process_audio(audio_path, chunk_duration):
+        result = await detector.analyze(chunk)
+        await streamer.stream(chunk, result)
+
+    summary = detector.get_final_summary()
+    await streamer.stream_summary(summary)
+    await streamer.close()
+
+    console.print("[bold green]Done.[/bold green] Processed all segments.")
 
 
 @cli.command()

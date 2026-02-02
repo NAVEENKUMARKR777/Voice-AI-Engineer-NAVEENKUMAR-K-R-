@@ -27,23 +27,25 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# ASR Options - uncomment your choice in the container or install manually
+# ASR: faster-whisper (Python 3.10–3.13; onnxruntime has no 3.14 wheel)
 whisper = [
+    "faster-whisper>=1.0.0",
+]
+# Legacy: openai-whisper (requires Python 3.6–3.9 due to numba)
+whisper-legacy = [
     "openai-whisper>=20231117",
 ]
-faster-whisper = [
-    "faster-whisper>=0.10.0",
-]
 
-# LLM Options - uncomment your choice
+# LLM for insight summaries (this project uses Gemini 3)
+google = [
+    "google-genai>=0.3.0",
+]
+# Optional alternatives (not used by default)
 openai = [
     "openai>=1.0.0",
 ]
 anthropic = [
     "anthropic>=0.18.0",
-]
-google = [
-    "google-generativeai>=0.4.0",
 ]
 
 # Development dependencies
@@ -61,8 +63,11 @@ concall = "main:cli"
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.uv]
-dev-dependencies = [
+[tool.hatch.build.targets.wheel]
+packages = ["src"]
+
+[dependency-groups]
+dev = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.23.0",
     "httpx>=0.26.0",
